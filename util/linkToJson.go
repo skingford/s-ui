@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -21,7 +22,8 @@ func GetOutbound(uri string, i int) (*map[string]interface{}, string, error) {
 	if err == nil {
 		switch u.Scheme {
 		case "vmess":
-			return vmess(u.Host, i)
+			// Standard base64 has "/" in its alphabet, which ends the host of a URL
+			return vmess(u.Host+strings.TrimSuffix(u.Path, "/"), i)
 		case "vless":
 			return vless(u, i)
 		case "trojan":
@@ -133,6 +135,10 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 	default:
 		return nil, "", common.NewError("Invalid vmess")
 	}
+	port, err := vmessPort(dataJson["port"])
+	if err != nil {
+		return nil, "", err
+	}
 	tls := map[string]interface{}{}
 	vmess_tls, _ := dataJson["tls"].(string)
 	if vmess_tls == "tls" {
@@ -180,7 +186,7 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 		"type":        "vmess",
 		"tag":         tag,
 		"server":      dataJson["add"],
-		"server_port": dataJson["port"],
+		"server_port": port,
 		"uuid":        dataJson["id"],
 		"security":    "auto",
 		"alter_id":    alter_id,
@@ -188,6 +194,27 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 		"transport":   transport,
 	}
 	return &vmess, tag, err
+}
+
+// vmessPort returns the port of a vmess link the way sing-box takes it. Many
+// links, those of vmessLink included, write it as a string. Anything but a
+// whole number from 1 to 65535 makes the link invalid, since a single bad
+// server_port makes sing-box refuse the whole config.
+func vmessPort(value interface{}) (int, error) {
+	var port int
+	switch v := value.(type) {
+	case float64:
+		// Checked before converting: out of int's range the result is undefined.
+		if v >= 1 && v <= 65535 && v == math.Trunc(v) {
+			port = int(v)
+		}
+	case string:
+		port, _ = strconv.Atoi(strings.TrimSpace(v))
+	}
+	if port < 1 || port > 65535 {
+		return 0, common.NewError("Invalid vmess port")
+	}
+	return port, nil
 }
 
 func vless(u *url.URL, i int) (*map[string]interface{}, string, error) {
